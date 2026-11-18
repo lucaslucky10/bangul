@@ -1,0 +1,5 @@
+PySide6>=6.6
+pywin32>=306
+numpy>=1.26
+comtypes>=1.4
+# exe를 만들 때만: pyinstaller>=6.16
