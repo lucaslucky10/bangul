@@ -259,8 +259,9 @@ class Behavior:
         if before < 0 <= after:              # 한 걸음: 윗부분을 앞쪽 위로 살짝 민다
             pet.soft.kick(self.dir * 45.0, -55.0, pet.soft.pos[:, 1] < 0)
 
-        left = max(pl.x1, world.left + r)
-        right = min(pl.x2, world.right - r)
+        lo, hi = pl.span(r)                  # 둥근 유리 모서리면 호를 따라 어깨까지
+        left = max(lo, world.left + r)
+        right = min(hi, world.right - r)
         ahead = right - b.x if self.dir > 0 else b.x - left
         if ahead < r * 0.4:
             at_wall = (right == world.right - r) if self.dir > 0 else (left == world.left + r)
@@ -352,7 +353,8 @@ class Behavior:
             up = g.y - pl.y                  # +면 더 높은 곳
             if abs(up) < 20 or up > c["jump_height"] or up < -1.5 * c["jump_height"]:
                 continue
-            x1, x2 = pl.x1 + r, pl.x2 - r
+            edge = max(r, pl.rc)             # 둥근 유리면 평평한 윗부분에 내려앉는다
+            x1, x2 = pl.x1 + edge, pl.x2 - edge
             if x2 - x1 < r:
                 continue
             xt = min(max(b.x, x1), x2)
@@ -360,7 +362,12 @@ class Behavior:
                 continue
             if min(g.y, pl.y) - 2 * r - self._clearance(xt - b.x) < world.top:
                 continue
-            out.append((2.0 if up > 0 else 0.6, pl, xt))
+            wt = 2.0 if up > 0 else 0.6
+            if pl.rc > 0:                    # OneGlass 유리는 가끔만 (독에서만 살지 않게)
+                wt *= c.get("glass_jump", 0.5)
+            out.append((wt, pl, xt))
+        if any(pl.rc > 0 for _, pl, _ in out) and c.get("glass_jump", 0.5) < 1.0:
+            out.append((1.0, None, None))    # 유리밖에 없으면 그 자리에서 폴짝할 수도
         return out
 
     @staticmethod
@@ -378,8 +385,9 @@ class Behavior:
                     x -= wt
                     if x <= 0:
                         break
-                target = (xt, pl.y - b.r, self._clearance(xt - b.x))
-            else:                                # 갈 곳이 없으면 제자리에서 폴짝
+                if pl is not None:
+                    target = (xt, pl.y - b.r, self._clearance(xt - b.x))
+            if target is None:                   # 갈 곳이 없으면 제자리에서 폴짝
                 pl = b.ground
                 xt = min(max(b.x + self.dir * self.rng.uniform(10, 40), pl.x1 + b.r), pl.x2 - b.r)
                 target = (xt, b.y, 25.0)

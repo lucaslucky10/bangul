@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QWidget
 
 import effects
 from behavior import SLEEP, Senses
+from glass import GlassEdges, clip_under, is_glass
 from pet import Pet
 from physics import World
 from browser_url import UrlReader
@@ -63,7 +64,10 @@ class Overlay(QWidget):
         self._click_timer.setSingleShot(True)
         self._click_timer.timeout.connect(lambda: self.assistant and self.assistant.toggle_panel())
 
-        self.world = World(0, 0, 100, 100, live=env.live if cfg["windows"]["enabled"] else None)
+        self.window_platforms = []    # 창 윗변
+        self.glass_platforms = []     # OneGlass 유리 윗변 (독 캡슐·패널)
+        self.glass = GlassEdges()
+        self.world = World(0, 0, 100, 100, live=self._live)
         self._screen = QGuiApplication.primaryScreen()
         self._apply_geometry()
         self._screen.availableGeometryChanged.connect(self._on_geometry)
@@ -79,6 +83,8 @@ class Overlay(QWidget):
         self.top_timer.timeout.connect(self._keep_on_top)
         self.context_timer = QTimer(self)
         self.context_timer.timeout.connect(self._poll_context)
+        self.glass_timer = QTimer(self)
+        self.glass_timer.timeout.connect(self._poll_glass)
 
         self._log = None
         self._log_next = 0.0
@@ -169,6 +175,9 @@ class Overlay(QWidget):
         if self.cfg["windows"]["enabled"]:
             self.env_timer.start(int(1000 / self.cfg["windows"]["refresh_hz"]))
             self._refresh_windows()
+        if self.cfg["glass"]["enabled"]:
+            self.glass_timer.start(max(50, int(self.cfg["glass"]["poll_ms"])))
+            self._poll_glass()
         self.top_timer.start(3000)
         self.context_timer.start(1000)
         self._raise_top()
@@ -271,13 +280,77 @@ class Overlay(QWidget):
         fps = {True: loop["fps"], "calm": loop["calm_fps"], "sleep": loop["sleep_fps"]}.get(fast, loop["idle_fps"])
         self.timer.start(max(1, int(1000 / fps)))
 
+    def _live(self, key):
+        """탄 면의 지금 위치: 유리는 마지막으로 읽은 glass-edges.json에서, 창은 Win32에서."""
+        if is_glass(key):
+            return next((pl for pl in self.glass_platforms if pl.key == key), None)
+        return self.env.live(key) if self.cfg["windows"]["enabled"] else None
+
     def _refresh_windows(self):
         try:
-            self.platforms = self.env.platforms(self.cfg["windows"]["min_width"], self.world.top + 4)
+            self.window_platforms = self.env.platforms(self.cfg["windows"]["min_width"], self.world.top + 4)
         except Exception:
             return
+        self._merge_platforms()
+
+    def _merge_platforms(self):
+        """창 윗변(유리에 가려진 곳은 잘라 냄)과 유리 윗변을 합친다."""
+        wins = self.window_platforms
+        if self.glass_platforms:
+            wins = clip_under(wins, self.glass.rects(self.env.dpr))
+        self.platforms = wins + self.glass_platforms
         self.world.platforms = self.platforms
         self.pet.check_support(self.platforms)
+
+    def _poll_glass(self):
+        """OneGlass가 내보내는 유리 테두리 파일을 본다 (바뀌었을 때만 다시 읽는다)."""
+        g = self.cfg["glass"]
+        if not g["enabled"]:
+            changed = bool(self.glass_platforms)
+            self.glass_platforms = []
+        else:
+            try:
+                self.glass.poll()
+                new = self.glass.platforms(self.env.dpr, g["max_slope"])
+            except Exception:
+                return
+            changed = new != self.glass_platforms
+            if changed:
+                appeared = [pl for pl in new if pl.key not in {q.key for q in self.glass_platforms}]
+                self.glass_platforms = new
+                if appeared and g.get("hop_up", True):
+                    self._hop_onto(appeared)
+        if changed:
+            self._merge_platforms()
+
+    def _hop_onto(self, platforms):
+        """바닥에 서 있는데 독이 몸 밑으로 올라왔다: 폴짝 뛰어 그 위에 올라탄다 (자고 있으면 그대로)."""
+        pet = self.pet
+        b = pet.body
+        if (self._held or self.paused or b.ground is None or b.ground.key != "floor"
+                or pet.behavior.state == SLEEP or pet.hold_still):
+            return
+        for pl in platforms:
+            lo, hi = pl.span(b.r)
+            if lo <= b.x <= hi and pl.y < b.bottom and b.y - b.r < pl.y + 2 * pl.rc + 1:
+                g = self.cfg["physics"]["gravity"]
+                b.ground = None
+                b.vx = 0.0
+                b.vy = -math.sqrt(2.0 * g * (b.bottom - pl.y + 0.6 * b.r))
+                pet.behavior.on_release()
+                pet.soft.kick(0.0, 90.0, pet.soft.pos[:, 1] < 0)
+                pet.dirty = True
+                self._set_rate(True)
+                return
+
+    def set_glass(self, on):
+        """트레이 메뉴: 유리 위 걷기를 켜고 끈다."""
+        self.cfg["glass"]["enabled"] = bool(on)
+        if on:
+            self.glass_timer.start(max(50, int(self.cfg["glass"]["poll_ms"])))
+        else:
+            self.glass_timer.stop()
+        self._poll_glass()
 
     def _tick(self):
         if self.heartbeat:
@@ -483,7 +556,8 @@ class Overlay(QWidget):
             "fast": self._fast,
             "context": list(self.context),
             "world": [self.world.left, self.world.top, self.world.right, self.world.floor],
-            "platforms": [[int(pl.key), round(pl.y, 1), round(pl.x1, 1), round(pl.x2, 1)] for pl in self.platforms],
+            "platforms": [[pl.key if is_glass(pl.key) else int(pl.key), round(pl.y, 1), round(pl.x1, 1),
+                           round(pl.x2, 1)] for pl in self.platforms],
             "pet": {
                 "x": round(pt.body.x, 1), "y": round(pt.body.y, 1),
                 "vx": round(pt.body.vx, 1), "vy": round(pt.body.vy, 1),
@@ -494,7 +568,7 @@ class Overlay(QWidget):
                 "activity": pt.behavior.activity,
                 "reaction": pt.behavior.reaction,
                 "ground": None if pt.body.ground is None else (
-                    "floor" if pt.body.ground.key == "floor" else int(pt.body.ground.key)),
+                    pt.body.ground.key if isinstance(pt.body.ground.key, str) else int(pt.body.ground.key)),
                 "size": [round(v, 1) for v in pt.soft.size()],
             },
         }

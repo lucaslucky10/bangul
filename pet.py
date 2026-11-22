@@ -9,7 +9,7 @@ from behavior import CHASE, CLIMB, FLEE, HELD, SIT, SLEEP, Behavior, Senses
 from effects import Effects
 from interact import CursorWatch
 from lines import pick
-from physics import Body, ThrowEstimator, step_air, step_ground, step_wall
+from physics import Body, ThrowEstimator, ground_bottom, step_air, step_ground, step_wall
 from reactions import REACTIONS
 from render import tint_for_hour
 from softbody import SoftBody
@@ -63,6 +63,7 @@ class Pet:
         self.bubble = None          # [대사, 남은 시간]
         self._say_cool = 0.0
         self.angle = 0.0            # 몸 기울기 (도)
+        self.rest_angle = 0.0       # 가만히 있을 때의 기울기: 둥근 유리 모서리 위에서는 비탈만큼 기운다
         self.spin = 0.0             # 공중에서 도는 속도 (도/s)
         self._ang_v = 0.0
         self._shakes = deque()      # 잡고 흔든 방향 전환 시각
@@ -404,7 +405,7 @@ class Pet:
         self._tick_feelings(dt, world, s)
         self.clock += dt
         if (b.x != x0 or b.y != y0 or self.soft.awake or face or self.behavior.state == SLEEP or self.fx
-                or self.marks or self.bubble or self.angle or self.emote):
+                or self.marks or self.bubble or self.angle != self.rest_angle or self.emote):
             self.dirty = True
 
     def _watch_shake(self, vx):
@@ -455,7 +456,7 @@ class Pet:
             # 바로 튀지 않고 잠깐 바닥에 눌려 퍼졌다가, 그 탄성으로 튀어 오른다
             self._bounce = (min(0.1, 0.03 + v / 40000.0), b.vy)
             b.vy = 0.0
-            b.y = b.last_hit.y - b.r
+            b.y = ground_bottom(b.last_hit, b.x, b.r) - b.r
             b.ground = b.last_hit
             b.slip, b.pvx, b.pvy = b.vx, 0.0, 0.0
 
@@ -503,12 +504,15 @@ class Pet:
             self._ang_v = self.spin
             return
         self.spin = 0.0
-        target = max(-25.0, min(25.0, b.vx * 0.015)) if self.held else 0.0
+        g = b.ground
+        rest = 0.0 if g is None else round(0.5 * math.degrees(g.tilt(b.x, b.r)), 1)   # 유리 모서리 비탈
+        self.rest_angle = rest
+        target = max(-25.0, min(25.0, b.vx * 0.015)) if self.held else rest
         a = (self.angle + 180.0) % 360.0 - 180.0
         self._ang_v += (-80.0 * (a - target) - 8.0 * self._ang_v) * dt
         a += self._ang_v * dt
-        if abs(a) < 0.05 and abs(self._ang_v) < 0.5:
-            a, self._ang_v = 0.0, 0.0
+        if abs(a - rest) < 0.05 and abs(self._ang_v) < 0.5:
+            a, self._ang_v = rest, 0.0
         self.angle = a
 
     def _posture(self):
@@ -523,14 +527,15 @@ class Pet:
     def _support_y(self, world):
         b = self.body
         if b.ground is not None:
-            return b.ground.y
+            return ground_bottom(b.ground, b.x, b.r)
         # 튀어 오르는 순간에도 몸 아랫부분이 바닥에 닿아 있으면 바닥으로 본다
         low = max(b.bottom, b.y + float(self.soft.pos[:, 1].max()))
         reach = low + 0.8 * b.r
         best = world.floor if b.bottom - 1.0 <= world.floor <= reach else None
         for pl in world.platforms:
-            if pl.x1 <= b.x <= pl.x2 and b.bottom - 1.0 <= pl.y <= reach and (best is None or pl.y < best):
-                best = pl.y
+            c = pl.contact(b.x, b.r)
+            if c is not None and b.bottom - 1.0 <= c <= reach and (best is None or c < best):
+                best = c
         return best
 
     def _shadow_y(self, world):
@@ -539,8 +544,9 @@ class Pet:
         reach = b.bottom + 3.0 * b.r
         best = world.floor if b.bottom <= world.floor <= reach else None
         for pl in world.platforms:
-            if pl.x1 <= b.x <= pl.x2 and b.bottom <= pl.y <= reach and (best is None or pl.y < best):
-                best = pl.y
+            c = pl.contact(b.x, b.r)
+            if c is not None and b.bottom <= c <= reach and (best is None or c < best):
+                best = c
         return best
 
     def _local_bounds(self, world):
@@ -561,7 +567,8 @@ class Pet:
             self._miss = 0
             return
         tol = 0.3 * b.r
-        ok = any(pl.key == b.ground.key and pl.x1 - tol <= b.x <= pl.x2 + tol for pl in platforms)
+        ok = any(pl.key == b.ground.key and pl.span(b.r)[0] - tol <= b.x <= pl.span(b.r)[1] + tol
+                 for pl in platforms)
         self._miss = 0 if ok else self._miss + 1
         if self._miss >= 2:
             b.ground = None
@@ -664,7 +671,7 @@ class Pet:
     def is_calm(self):
         """땅이나 벽에서 걷거나 출렁이는 정도라 30fps로 그려도 되는 상태인가."""
         b = self.body
-        if self.held or self.angle or any(q.kind in ("drop", "paint", "star") for q in self.fx.parts):
+        if self.held or self.angle != self.rest_angle or any(q.kind in ("drop", "paint", "star") for q in self.fx.parts):
             return False                              # 빠르게 날아가는 입자가 있으면 60fps
         if b.wall:
             return True
@@ -675,4 +682,4 @@ class Pet:
         b = self.body
         return (not self.held and b.ground is not None and not self.soft.awake
                 and b.walk_vx == 0.0 and abs(b.vx) < 1.0 and self.behavior.state != HELD
-                and not self.fx and not self.marks and not self.bubble and not self.emote and not self.angle)
+                and not self.fx and not self.marks and not self.bubble and not self.emote and self.angle == self.rest_angle)

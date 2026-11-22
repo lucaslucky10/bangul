@@ -102,6 +102,9 @@ def build_menu(app, overlay, cfg, config_file):
     pause.toggled.connect(overlay.set_paused)
     hide = QAction("숨기기", menu, checkable=True)
     hide.toggled.connect(lambda on: overlay.hide() if on else overlay.show())
+    glass = QAction("OneGlass 유리 위에서 놀기", menu, checkable=True)   # 독 캡슐·패널 테두리를 따라 걷는다
+    glass.setChecked(bool(cfg["glass"]["enabled"]))
+    glass.toggled.connect(lambda on: (overlay.set_glass(on), save_setting(["glass", "enabled"], on, config_file)))
     boot = QAction("윈도우 시작 시 자동 실행", menu, checkable=True)
     boot.setChecked(autostart.registered() is not None)
     boot.toggled.connect(autostart.set_enabled)
@@ -113,7 +116,7 @@ def build_menu(app, overlay, cfg, config_file):
     menu.addAction(summon)
     menu.summon_action = summon
     menu.addSeparator()
-    for a in (pause, hide):
+    for a in (pause, hide, glass):
         menu.addAction(a)
     menu.addSeparator()
     menu.addAction(boot)

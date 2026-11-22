@@ -56,6 +56,14 @@ DEFAULTS = {
         "drop_speed": 1400.0,  # 탄 창이 이보다 빨리 내려가면 떨어진다 (px/s)
         "min_width": 120,      # 이보다 좁은 창은 무시
     },
+    "glass": {
+        # OneGlass(바탕화면 셸)의 유리 독 캡슐·패널 테두리도 창 윗변처럼 올라서서 걷는다.
+        # OneGlass가 %LOCALAPPDATA%\OneGlass\glass-edges.json에 내보내는 모양을 읽는다 (없으면 아무 일도 없다)
+        "enabled": True,
+        "poll_ms": 250,        # 파일이 바뀌었는지 보는 간격
+        "max_slope": 60.0,     # 둥근 모서리를 따라 이 기울기(도)까지 내려갔다가 돌아서거나 미끄러져 내린다
+        "hop_up": True,        # 바닥에 있는데 독이 몸 밑으로 올라오면 폴짝 뛰어 올라탄다
+    },
     "behavior": {
         # 다음 상태를 고르는 가중치와, 한 번 한 뒤 다시 고를 수 있을 때까지의 쿨다운 (s)
         "weights": {"idle": 3.0, "walk": 4.0, "sit": 1.5, "jump": 1.5},
@@ -69,6 +77,7 @@ DEFAULTS = {
         # 점프: 이 범위 안의 다른 창 윗변으로 포물선을 그리며 뛴다
         "jump_range": 320.0,
         "jump_height": 260.0,
+        "glass_jump": 0.5,     # OneGlass 유리로 뛰어오르는 가중치 배율 (가끔만 올라가게)
         "crouch_time": 0.3,
         # 커서가 notice_dist 안에서 notice_speed보다 빠르게 움직이면 쫓거나 피한다
         "notice_dist": 260.0,

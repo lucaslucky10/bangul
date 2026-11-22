@@ -9,11 +9,68 @@ from dataclasses import dataclass, field
 
 @dataclass
 class Platform:
-    """올라설 수 있는 수평선. key는 'floor'(작업표시줄 윗변) 또는 창 핸들."""
+    """올라설 수 있는 수평선. key는 'floor'(작업표시줄 윗변), 창 핸들, 또는 'glass:…'(OneGlass 유리).
+
+    rc > 0이면 양 끝이 반경 rc인 둥근 모서리다 (OneGlass 독 캡슐·패널). 몸은 윗변을 걷다가 모서리 호를 따라
+    slope(라디안) 기울기까지 내려간다. 몸 중심은 호에서 몸 반지름만큼 떨어진 곡선(테두리 바깥 둘레)을 따른다.
+    """
     key: object
     y: float
     x1: float
     x2: float
+    rc: float = 0.0
+    slope: float = 0.0
+
+    def _arc(self):
+        """양쪽 모서리 호 중심의 x (폭이 2rc보다 좁으면 가운데 하나)."""
+        a, z = self.x1 + self.rc, self.x2 - self.rc
+        if a > z:
+            a = z = 0.5 * (self.x1 + self.x2)
+        return a, z
+
+    def span(self, r):
+        """몸 중심이 이 면 위에 서 있을 수 있는 x 범위."""
+        if self.rc <= 0:
+            return self.x1, self.x2
+        a, z = self._arc()
+        k = (self.rc + r) * math.sin(self.slope)
+        return a - k, z + k
+
+    def contact(self, x, r):
+        """몸 중심이 x일 때 몸 바닥(발밑) 높이. 평평한 곳은 y, 둥근 모서리에서는 호를 따라 내려간다.
+        span 밖이면 None."""
+        lo, hi = self.span(r)
+        if not lo <= x <= hi:
+            return None
+        if self.rc <= 0:
+            return self.y
+        a, z = self._arc()
+        dx = a - x if x < a else (x - z if x > z else 0.0)
+        if dx <= 0:
+            return self.y
+        R = self.rc + r
+        return self.y + self.rc - math.sqrt(max(0.0, R * R - dx * dx)) + r
+
+    def tilt(self, x, r):
+        """둥근 모서리에서 면의 기울기 (라디안, 왼쪽 어깨는 -, 오른쪽 어깨는 +). 평평하면 0."""
+        if self.rc <= 0:
+            return 0.0
+        a, z = self._arc()
+        R = self.rc + r
+        if x < a:
+            return -math.asin(min(1.0, (a - x) / R))
+        if x > z:
+            return math.asin(min(1.0, (x - z) / R))
+        return 0.0
+
+
+def ground_bottom(pl, x, r):
+    """면 pl 위에서 몸 중심이 x일 때 발밑 높이 (범위 밖이면 가장 가까운 끝의 높이)."""
+    c = pl.contact(x, r)
+    if c is None:
+        lo, hi = pl.span(r)
+        c = pl.contact(min(max(x, lo), hi), r)
+    return pl.y if c is None else c
 
 
 @dataclass
@@ -74,17 +131,19 @@ def _land_on(b, w, old_bottom):
         if cur is not None:
             cands.append(cur)
     r = b.r
+    best = None
     for pl in cands:
-        if (pl.x1 <= b.x <= pl.x2 and old_bottom <= pl.y + 0.5 <= b.bottom + 0.5
-                and pl.y - w.top >= 2 * r and (hit is None or pl.y < hit.y)):
-            hit = pl
+        c = pl.contact(b.x, r)               # 둥근 모서리면 호 위의 높이
+        if (c is not None and old_bottom <= c + 0.5 <= b.bottom + 0.5
+                and pl.y - w.top >= 2 * r and (hit is None or c < best)):
+            hit, best = pl, c
     if hit is None and b.bottom > w.floor:   # 화면이 바뀌는 등 바닥 아래로 빠졌을 때
         hit = w.floor_platform()
     return hit
 
 
 def _settle(b, hit):
-    b.y = hit.y - b.r
+    b.y = ground_bottom(hit, b.x, b.r) - b.r
     b.vy = 0.0
     b.ground = hit
     b.recent = None
@@ -129,7 +188,7 @@ def step_air(b, dt, w, p):
         return None
     _hit(b, b.vy, "floor")
     b.last_hit = hit
-    b.y = hit.y - r
+    b.y = ground_bottom(hit, b.x, r) - r
     vn, b.vx = _impact(b.vy, b.vx, e, mu)
     b.vy = vn
     if -b.vy < p["rest_speed"]:
@@ -209,12 +268,12 @@ def step_ground(b, dt, w, p, wp):
         b.slip -= math.copysign(abs(ap) - lim, ap) * dt
     a = lim * dt
     b.slip += max(-a, min(a, b.walk_vx - b.slip))
-    b.x += dx + b.slip * dt
-    b.y = pl.y - b.r
+    r = b.r
+    th = pl.tilt(b.x, r)                     # 둥근 모서리에서는 호를 따라 걸으니 가로로는 덜 나아간다
+    b.x += dx + b.slip * dt * math.cos(th)
     b.vx = b.pvx + b.slip
     b.vy = b.pvy
 
-    r = b.r
     if b.x - r < w.left:
         b.x = w.left + r
         b.slip = max(b.slip, 0.0)
@@ -222,9 +281,19 @@ def step_ground(b, dt, w, p, wp):
         b.x = w.right - r
         b.slip = min(b.slip, 0.0)
     if b.pvy > wp["drop_speed"]:             # 창이 너무 빨리 내려가면 몸이 따라가지 못한다
+        b.y = ground_bottom(pl, b.x, r) - r
         return _leave(b, "dropped")
-    if not (pl.x1 <= b.x <= pl.x2):
-        return _leave(b, "edge")
+    c = pl.contact(b.x, r)
+    if c is None:
+        b.y = ground_bottom(pl, b.x, r) - r
+        reason = _leave(b, "edge")
+        th = pl.tilt(b.x, r)                 # 둥근 어깨에서 미끄러져 나가면 비탈 방향으로
+        if th:
+            sp = abs(b.slip)
+            b.vx = b.pvx + math.copysign(sp * math.cos(th), th)
+            b.vy = b.pvy + sp * math.sin(abs(th))
+        return reason
+    b.y = c - r
     return None
 
 
